@@ -1,62 +1,88 @@
+# Description: This program displays sensor events and looks up travel times between locations.
+
 from dash import Dash, Input, Output, dcc, html
-
 from Dataloader import load_events
+from distance import NAMES, format_time, travel_time
 
 
-# Load the CSVs once. The dropdown uses the filenames from the loader.
+# Load the CSV data once and use the filenames as dropdown choices.
 events = load_events()
 recording_names = sorted(events["source_file"].unique())
-columns = ["date", "time", "sensor", "message"]
+
+# Show each location's name but pass its index to travel_time().
+location_options = []
+for house in range(len(NAMES)):
+    location_options.append({"label": NAMES[house], "value": house})
 
 app = Dash(__name__)
 app.title = "Smart Care Command Center"
 
-app.layout = html.Main(
-    [
-        html.H1("Smart Care Command Center"),
-        html.Label("Sensor recording", htmlFor="recording"),
-        dcc.Dropdown(
-            id="recording",
-            options=recording_names,
-            placeholder="Choose a CSV recording",
-        ),
-        html.Div(id="recording-output", style={"marginTop": "20px"}),
-    ],
-    style={"maxWidth": "760px", "margin": "40px auto", "padding": "0 16px",
-           "fontFamily": "Arial, sans-serif"},
-)
+app.layout = html.Div([
+    html.H1("Smart Care Command Center"),
+    html.Label("Sensor recording", htmlFor="recording"),
+    dcc.Dropdown(
+        id="recording",
+        options=recording_names,
+        placeholder="Choose a CSV recording",
+    ),
+    html.Div(id="recording-output"),
+    html.Hr(),
+    html.H2("Travel Time Lookup"),
+    html.Label("From", htmlFor="from-house"),
+    dcc.Dropdown(id="from-house", options=location_options),
+    html.Label("To", htmlFor="to-house"),
+    dcc.Dropdown(id="to-house", options=location_options),
+    html.P(id="travel-time-output"),
+])
 
 
-# Dash calls this function whenever the selected recording changes.
+# Dash runs this function whenever the dropdown selection changes.
 @app.callback(
     Output("recording-output", "children"),
     Input("recording", "value"),
 )
-def show_recording(selected_recording):
-    if selected_recording is None:
+def show_recording(filename):
+    if filename is None:
         return html.P("Choose a recording to view its sensor events.")
 
-    # Keep only the events from the selected file and show them in time order.
-    matching_events = events[events["source_file"] == selected_recording]
-    matching_events = matching_events.sort_values("timestamp", kind="stable")
-    displayed_events = matching_events[columns].fillna("")
+    # Keep the rows for this recording and sort them by time.
+    selected_events = events[events["source_file"] == filename]
+    selected_events = selected_events.sort_values("timestamp", kind="stable")
 
-    headings = []
-    for column in columns:
-        headings.append(html.Th(column.title(), style={"textAlign": "left"}))
+    header = html.Tr([
+        html.Th("Date"),
+        html.Th("Time"),
+        html.Th("Sensor"),
+        html.Th("Message"),
+    ])
 
+    # Add one table row for each sensor event.
     rows = []
-    for event in displayed_events.itertuples(index=False, name=None):
-        cells = []
-        for value in event:
-            cells.append(html.Td(str(value), style={"padding": "6px 0"}))
-        rows.append(html.Tr(cells))
+    for index, event in selected_events.fillna("").iterrows():
+        rows.append(html.Tr([
+            html.Td(str(event["date"])),
+            html.Td(str(event["time"])),
+            html.Td(str(event["sensor"])),
+            html.Td(str(event["message"])),
+        ]))
 
-    table = html.Table(
-        [html.Thead(html.Tr(headings)), html.Tbody(rows)],
-        style={"width": "100%"},
-    )
-    return [html.P(f"{len(rows):,} sensor events"), table]
+    table = html.Table([html.Thead(header), html.Tbody(rows)])
+    return [html.P(f"{len(rows)} sensor events"), table]
+
+
+# Update the travel time when either location changes.
+@app.callback(
+    Output("travel-time-output", "children"),
+    Input("from-house", "value"),
+    Input("to-house", "value"),
+)
+def show_travel_time(from_house, to_house):
+    # None means no selection. Index 0 is the caregiver's house.
+    if from_house is None or to_house is None:
+        return "Choose a starting location and a destination."
+
+    seconds = travel_time(from_house, to_house)
+    return f"Travel time: {format_time(seconds)}"
 
 
 if __name__ == "__main__":
