@@ -1,4 +1,6 @@
-# This file is for the 2d array list that shows the time and distance to travel from 1 house to the other
+# Author: Bowen Jiang and Emmanuel Nwachukwu
+# Date: 11/18/2026
+# Description: This file is for the 2d array list that shows the time and distance to travel from 1 house to the other
 
 
 
