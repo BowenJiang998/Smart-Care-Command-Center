@@ -4,9 +4,9 @@ import pandas as pd
 from Dataloader import load_events
 
 
-# ---------------------------------------------------------
+
 # ACTIVITY MAP
-# ---------------------------------------------------------
+
 
 ACTIVITIES = {
     "t1": "Phone",
@@ -17,9 +17,8 @@ ACTIVITIES = {
 }
 
 
-# ---------------------------------------------------------
+
 # SIMULATED DISPATCH POLICY
-# ---------------------------------------------------------
 # These priorities are chosen by the project team for the
 # simulation. They are not labels proven by the dataset.
 
@@ -30,9 +29,9 @@ ACTIVITY_PRIORITY = {
 }
 
 
-# ---------------------------------------------------------
+
 # HELPER: GET TASK NUMBER FROM FILE NAME
-# ---------------------------------------------------------
+
 
 def get_task_number(source_file):
     """
@@ -52,9 +51,9 @@ def get_task_number(source_file):
     return None
 
 
-# ---------------------------------------------------------
+
 # COOKING RULE - t3
-# ---------------------------------------------------------
+
 
 def detect_cooking(recording):
     """
@@ -94,9 +93,9 @@ def detect_cooking(recording):
     return "Error"
 
 
-# ---------------------------------------------------------
+
 # EATING RULE - t4
-# ---------------------------------------------------------
+
 
 def detect_eating(recording):
     """
@@ -116,9 +115,7 @@ def detect_eating(recording):
     return "Normal"
 
 
-# ---------------------------------------------------------
 # CLEANING RULE - t5
-# ---------------------------------------------------------
 
 def detect_cleaning(recording):
     """
@@ -148,9 +145,8 @@ def detect_cleaning(recording):
     return "Normal"
 
 
-# ---------------------------------------------------------
 # DETECT ONE COMPLETE RECORDING
-# ---------------------------------------------------------
+
 
 def detect_recording(recording):
     """
@@ -179,9 +175,7 @@ def detect_recording(recording):
         "Unknown"
     )
 
-    # -----------------------------------------------------
     # APPLY ACTIVITY RULE
-    # -----------------------------------------------------
 
     # The available dataset/rules do not currently support
     # error detection for phone or handwashing.
@@ -200,9 +194,9 @@ def detect_recording(recording):
     else:
         result = "Unknown"
 
-    # -----------------------------------------------------
+
     # ASSIGN SIMULATED PRIORITY
-    # -----------------------------------------------------
+ 
 
     # Only Error and Review create actionable alerts.
     if result in ["Error", "Review"]:
@@ -212,9 +206,9 @@ def detect_recording(recording):
     else:
         priority = None
 
-    # -----------------------------------------------------
+
     # SIMULATED ALERT TIME
-    # -----------------------------------------------------
+ 
 
     # These rules determine the result at the end of the
     # recording, so the final event time is used as the
@@ -234,9 +228,7 @@ def detect_recording(recording):
     }
 
 
-# ---------------------------------------------------------
 # MAIN
-# ---------------------------------------------------------
 
 def main():
 
@@ -263,16 +255,15 @@ def main():
         "recording"
     ).reset_index(drop=True)
 
-    # -----------------------------------------------------
     # COMPLETE RECORDING SUMMARY
-    # -----------------------------------------------------
+
 
     print("\nRecording summary:")
     print(summary.to_string(index=False))
 
-    # -----------------------------------------------------
+
     # VERIFY COOKING EXAMPLES
-    # -----------------------------------------------------
+
 
     cooking_check = summary[
         summary["recording"].isin(
