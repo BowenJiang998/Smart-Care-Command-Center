@@ -15,14 +15,14 @@ python -m pip install "dash>=3" "pandas>=2"
 
 Then run app.py and click the link it shows 
 
-- # How the website works currently
+# How the website works currently
 1. Enter a number for the **Scenario seed** field and press **Enter**. The app assigns one sensor recording to each of the 44 resident buildings.
 2. Select **Building number**. 
 3. Expand **View sensor events** to see the readings in the recording. The timeline shows when the alert was triggered, when the caregiver left, and when the caregiver arrived.
 4. Click **Refresh scenario** to generate the next set of assignments using the same seed. Click **Restart sequence** to return to Scenario 1. Switching buildings lets you explore the current scenario.
 5. Use **Travel Time Lookup** to check the walking time between any two locations.
 
-- # Things still need to be implemented
+ # Things still need to be implemented
   For now, if the sensor detects an unknown, I have not assigned an action yet, so a caregiver would not be assigned.
   Ideally, the priority should be error >> review (the detector found a recording that needs a closer look) >> Unknown (The data doesn’t let the detector decide whether the activity was normal or an error) >> Normal
 
