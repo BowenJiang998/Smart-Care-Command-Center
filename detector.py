@@ -1,3 +1,7 @@
+# Author: Bowen Jiang and Emmanuel Nwachukwu
+# Date: 11/18/2026
+# Description: This file checks each sensor recording for activity errors and assigns a priority when the result is Error or Review.
+
 import re
 import pandas as pd
 
