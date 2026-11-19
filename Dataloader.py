@@ -1,3 +1,7 @@
+# Author: Bowen Jiang and Emmanuel Nwachukwu
+# Date: 11/18/2026
+# Description: This file reads the sensor CSV files, combines their events into one table, and creates a timestamp for each event.
+
 import pandas as pd
 from pathlib import Path
 
