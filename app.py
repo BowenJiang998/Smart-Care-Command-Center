@@ -1,209 +1,648 @@
 # Author: Bowen Jiang and Emmanuel Nwachukwu
-# Date: 11/18/2026 
-# Description: This file runs a dashboard where users enter a seed, view each building’s activity and caregiver response, and look up travel times between buildings.
+# Date: 12/3/2026
+# Description: Dash front end for running and comparing Smart Care dispatch policies.
 
-import random
+from statistics import median
 
-from dash import Dash, Input, Output, State, ctx, dcc, html
-from simulation import simulate_response
+from dash import Dash, Input, Output, State, dcc, html
+
 from Dataloader import load_events
 from distance import NAMES, format_time, travel_time
+from neighborhood_simulation_class import Simulation
 
 
-# Load the CSV data once and keep the filenames for random assignment.
+# ---------------------------------------------------------
+# LOAD DATA ONCE
+# ---------------------------------------------------------
+
 events = load_events()
-recording_names = sorted(events["source_file"].unique())
 
-# Show each location's name but pass its index to travel_time().
-location_options = []
-for house in range(len(NAMES)):
-    location_options.append({"label": NAMES[house], "value": house})
+location_options = [
+    {"label": name, "value": index}
+    for index, name in enumerate(NAMES)
+]
+
+resident_options = location_options[1:]
+
+POLICY_LABELS = {
+    "first_come": "Policy A · First come, first served",
+    "urgency_first": "Policy B · Urgency first",
+}
+
+
+# ---------------------------------------------------------
+# SMALL DISPLAY HELPERS
+# ---------------------------------------------------------
+
+def display_time(seconds):
+    """Show simulation seconds as min:sec."""
+    if seconds is None:
+        return "—"
+    return format_time(round(seconds))
+
+
+def status_class(result):
+    if result == "Error":
+        return "status status-error"
+    if result == "Review":
+        return "status status-review"
+    if result == "Normal":
+        return "status status-normal"
+    return "status status-unknown"
+
+
+def build_metrics(report):
+    buildings = report["buildings"]
+    visits = [buildings[number] for number in report["visit_order"]]
+
+    errors = sum(result["result"] == "Error" for result in buildings.values())
+    reviews = sum(result["result"] == "Review" for result in buildings.values())
+
+    response_times = [visit["response_seconds"] for visit in visits]
+    travel_times = [visit["travel_seconds"] for visit in visits]
+
+    return {
+        "visits": len(visits),
+        "errors": errors,
+        "reviews": reviews,
+        "median_response": median(response_times) if response_times else None,
+        "longest_response": max(response_times) if response_times else None,
+        "total_travel": sum(travel_times),
+    }
+
+
+def metric_card(label, value, note=None):
+    children = [
+        html.Div(label, className="metric-label"),
+        html.Div(value, className="metric-value"),
+    ]
+    if note:
+        children.append(html.Div(note, className="metric-note"))
+    return html.Div(children, className="metric-card")
+
+
+def build_visit_table(report):
+    buildings = report["buildings"]
+    rows = []
+
+    for order, building_number in enumerate(report["visit_order"], start=1):
+        visit = buildings[building_number]
+
+        rows.append(
+            html.Tr([
+                html.Td(order),
+                html.Td(f"Building {building_number}"),
+                html.Td(visit["recording"]),
+                html.Td(visit["activity"]),
+                html.Td(html.Span(visit["result"], className=status_class(visit["result"]))),
+                html.Td(visit.get("priority") or "—"),
+                html.Td(f"Caregiver {visit['caregiver_number']}"),
+                html.Td(display_time(visit.get("alert_seconds"))),
+                html.Td(display_time(visit.get("decision_seconds"))),
+                html.Td(display_time(visit.get("dispatch_seconds"))),
+                html.Td(display_time(visit.get("arrival_seconds"))),
+                html.Td(display_time(visit.get("response_seconds"))),
+            ])
+        )
+
+    if not rows:
+        return html.P("This scenario produced no Error or Review visits.", className="muted")
+
+    header = html.Tr([
+        html.Th("#"),
+        html.Th("Building"),
+        html.Th("Recording"),
+        html.Th("Activity"),
+        html.Th("Result"),
+        html.Th("Priority"),
+        html.Th("Caregiver"),
+        html.Th("Alert"),
+        html.Th("Decision"),
+        html.Th("Depart"),
+        html.Th("Arrive"),
+        html.Th("Alert → arrival"),
+    ])
+
+    return html.Div(
+        html.Table([
+            html.Thead(header),
+            html.Tbody(rows),
+        ]),
+        className="table-wrap",
+    )
+
+
+def build_comparison_table(first_come_report, urgency_report):
+    first = build_metrics(first_come_report)
+    urgent = build_metrics(urgency_report)
+
+    def row(label, first_value, urgent_value):
+        return html.Tr([
+            html.Td(label),
+            html.Td(first_value),
+            html.Td(urgent_value),
+        ])
+
+    return html.Div(
+        html.Table([
+            html.Thead(html.Tr([
+                html.Th("Metric"),
+                html.Th("Policy A · First come"),
+                html.Th("Policy B · Urgency first"),
+            ])),
+            html.Tbody([
+                row("Visits", first["visits"], urgent["visits"]),
+                row("Errors", first["errors"], urgent["errors"]),
+                row("Reviews", first["reviews"], urgent["reviews"]),
+                row(
+                    "Median alert → arrival",
+                    display_time(first["median_response"]),
+                    display_time(urgent["median_response"]),
+                ),
+                row(
+                    "Longest alert → arrival",
+                    display_time(first["longest_response"]),
+                    display_time(urgent["longest_response"]),
+                ),
+                row(
+                    "Total travel time",
+                    display_time(first["total_travel"]),
+                    display_time(urgent["total_travel"]),
+                ),
+            ]),
+        ]),
+        className="table-wrap comparison-table",
+    )
+
+
+# ---------------------------------------------------------
+# DASH APP
+# ---------------------------------------------------------
 
 app = Dash(__name__)
 app.title = "Smart Care Command Center"
 
-# Keep the page styles here so the app runs from a single GUI file.
 app.index_string = app.index_string.replace("</head>", """
 <style>
+:root {
+    --navy: #123b68;
+    --blue: #1667b1;
+    --blue-soft: #eaf4ff;
+    --ink: #19334d;
+    --muted: #687d92;
+    --line: #d8e3ed;
+    --panel: #ffffff;
+    --canvas: #f4f7fb;
+    --error: #b42318;
+    --error-bg: #feeceb;
+    --review: #9a6700;
+    --review-bg: #fff3cd;
+    --normal: #1b6e3c;
+    --normal-bg: #e8f6ee;
+    --unknown: #596579;
+    --unknown-bg: #edf1f5;
+}
+
 * { box-sizing: border-box; }
-body { margin: 0; background: #f4f8fc; color: #19334d; font: 16px/1.5 Inter, Arial, sans-serif; }
-main { max-width: 1080px; margin: auto; padding: 32px 20px; }
-header { background: #123b68; color: white; padding: 28px 32px; border-radius: 16px;
-         border-left: 7px solid #70b9ff; }
-h1 { margin: 0; font-size: clamp(26px, 4vw, 40px); line-height: 1.15; }
-h2 { margin: 0 0 14px; font-size: 22px; }
-h3 { font-size: 16px; }
-section { background: white; border: 1px solid #cbdceb; border-radius: 14px; padding: 24px; margin-top: 16px; }
-label { display: block; font-weight: 600; margin: 12px 0 5px; }
-.controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
-.controls label { margin-top: 0; }
-#seed, button { font: inherit; border: 1px solid #aabfd4; border-radius: 7px; padding: 9px 14px; }
-.seed-field { width: 350px; max-width: 100%; min-width: 0; }
-.seed-field .dash-input-container { width: 100%; max-width: 100%; }
-#seed { width: 100%; min-width: 0; flex: 1; color: #19334d; }
-button { cursor: pointer; background: white; color: #174578; font-weight: 600; }
-#refresh { background: #165da4; color: white; }
-button:hover { filter: brightness(.94); }
-:focus-visible { outline: 3px solid #3479b6; outline-offset: 2px; }
-.columns { display: grid; grid-template-columns: 1.6fr 1fr; gap: 16px; align-items: start; }
-.columns section { min-width: 0; }
-#recording-output h2 { margin-top: 22px; }
-#scenario-label, #travel-time-output { margin-bottom: 0; }
-#recording-output ul { background: #eff7ff; border-left: 3px solid #3984c9; padding: 12px 32px; }
-details { overflow-x: auto; border-top: 1px solid #cbdceb; padding-top: 10px; }
-summary { cursor: pointer; font-weight: 600; }
-table { border-collapse: collapse; width: 100%; margin-top: 12px; font-size: 14px; }
-td, th { text-align: left; padding: 7px; border-bottom: 1px solid #d6e2ee; }
-th, tbody tr:nth-child(even) { background: #f5f9fd; }
-@media (max-width: 720px) { .columns { grid-template-columns: 1fr; gap: 0; } }
+body {
+    margin: 0;
+    background: var(--canvas);
+    color: var(--ink);
+    font: 15px/1.5 Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+main { max-width: 1380px; margin: 0 auto; padding: 28px 22px 48px; }
+
+.hero {
+    background: linear-gradient(135deg, #0f3158 0%, #165d9d 100%);
+    color: white;
+    padding: 30px 34px;
+    border-radius: 20px;
+    box-shadow: 0 14px 36px rgba(18, 59, 104, .16);
+}
+.hero h1 { margin: 0; font-size: clamp(30px, 4vw, 44px); line-height: 1.08; }
+.hero p { margin: 10px 0 0; max-width: 850px; color: #dcecff; font-size: 16px; }
+
+.panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 22px;
+    margin-top: 18px;
+    box-shadow: 0 5px 18px rgba(31, 61, 92, .04);
+}
+
+.panel h2 { margin: 0 0 6px; font-size: 21px; }
+.panel h3 { margin: 0 0 10px; font-size: 17px; }
+.muted { color: var(--muted); }
+
+.control-grid {
+    display: grid;
+    grid-template-columns: minmax(150px, .8fr) minmax(170px, .9fr) minmax(260px, 1.5fr) auto;
+    gap: 14px;
+    align-items: end;
+}
+.field label { display: block; font-weight: 700; margin-bottom: 7px; }
+#seed { width: 100%; min-height: 38px; padding: 8px 10px; border: 1px solid #b8c9d9; border-radius: 7px; }
+button {
+    min-height: 40px;
+    border: 0;
+    border-radius: 8px;
+    padding: 0 18px;
+    background: var(--blue);
+    color: white;
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
+}
+button:hover { filter: brightness(.95); }
+:focus-visible { outline: 3px solid #76baff; outline-offset: 2px; }
+
+.scenario-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    margin-top: 14px;
+    color: var(--muted);
+}
+.scenario-line strong { color: var(--ink); }
+
+.metrics {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(120px, 1fr));
+    gap: 12px;
+    margin-top: 18px;
+}
+.metric-card {
+    background: white;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 16px;
+}
+.metric-label { color: var(--muted); font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.metric-value { margin-top: 5px; font-size: 25px; font-weight: 800; line-height: 1.1; }
+.metric-note { margin-top: 5px; color: var(--muted); font-size: 12px; }
+
+.two-column {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(300px, .9fr);
+    gap: 18px;
+    align-items: start;
+}
+
+.policy-note {
+    background: var(--blue-soft);
+    border: 1px solid #bfdcff;
+    border-radius: 12px;
+    padding: 14px 16px;
+    margin-top: 12px;
+}
+.policy-note strong { color: #104b82; }
+
+.table-wrap { width: 100%; overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; margin-top: 14px; min-width: 760px; }
+th, td { border-bottom: 1px solid var(--line); padding: 10px 9px; text-align: left; vertical-align: middle; white-space: nowrap; }
+th { background: #f6f9fc; color: #445c73; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
+tbody tr:hover { background: #fafcff; }
+.comparison-table table { min-width: 620px; }
+
+.status { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 12px; font-weight: 800; }
+.status-error { color: var(--error); background: var(--error-bg); }
+.status-review { color: var(--review); background: var(--review-bg); }
+.status-normal { color: var(--normal); background: var(--normal-bg); }
+.status-unknown { color: var(--unknown); background: var(--unknown-bg); }
+
+.detail-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(130px, 1fr));
+    gap: 10px;
+    margin: 14px 0;
+}
+.detail-item { background: #f7f9fc; border-radius: 10px; padding: 12px; }
+.detail-item span { display: block; color: var(--muted); font-size: 12px; }
+.detail-item strong { display: block; margin-top: 3px; }
+
+details { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 14px; }
+summary { cursor: pointer; font-weight: 700; }
+
+.lookup-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.lookup-result { margin-top: 12px; font-size: 18px; font-weight: 800; }
+
+@media (max-width: 1100px) {
+    .metrics { grid-template-columns: repeat(3, 1fr); }
+    .two-column { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 760px) {
+    main { padding: 18px 12px 36px; }
+    .hero { padding: 24px 20px; border-radius: 14px; }
+    .control-grid { grid-template-columns: 1fr; }
+    .metrics { grid-template-columns: repeat(2, 1fr); }
+    .detail-grid { grid-template-columns: repeat(2, 1fr); }
+    .lookup-grid { grid-template-columns: 1fr; }
+}
 </style></head>""")
 
+
 app.layout = html.Main([
-    html.Header(html.H1("Smart Care Command Center")),
-    dcc.Store(id="sequence", storage_type="session"),
-    dcc.Store(id="assignments"),
+    html.Header([
+        html.H1("Smart Care Command Center"),
+        html.P(
+            "Compare caregiver dispatch policies across the same seeded 44-building workload, "
+            "then inspect the visit sequence and the sensor recording behind each decision."
+        ),
+    ], className="hero"),
+
+    dcc.Store(id="scenario-settings"),
+
     html.Section([
+        html.H2("Run dispatch scenario"),
+        html.P(
+            "The same seed keeps recording assignments and start offsets fixed so policy and staffing changes are comparable.",
+            className="muted",
+        ),
         html.Div([
             html.Div([
-                html.Label("Scenario seed", htmlFor="seed"),
-                dcc.Input(id="seed", type="number", placeholder="Enter a whole number",
-                          step=1, debounce=True),
-            ], className="seed-field"),
-            html.Button("Refresh scenario", id="refresh", n_clicks=0),
-            html.Button("Restart sequence", id="restart", n_clicks=0),
-        ], className="controls"),
-        html.P(id="scenario-label", role="status"),
-    ]),
+                html.Label("Seed", htmlFor="seed"),
+                dcc.Input(id="seed", type="number", value=100, step=1),
+            ], className="field"),
+
+            html.Div([
+                html.Label("Caregivers", htmlFor="caregiver-count"),
+                dcc.Dropdown(
+                    id="caregiver-count",
+                    options=[
+                        {"label": "1 caregiver", "value": 1},
+                        {"label": "2 caregivers", "value": 2},
+                        {"label": "3 caregivers", "value": 3},
+                    ],
+                    value=1,
+                    clearable=False,
+                ),
+            ], className="field"),
+
+            html.Div([
+                html.Label("Detailed policy", htmlFor="policy"),
+                dcc.Dropdown(
+                    id="policy",
+                    options=[
+                        {"label": POLICY_LABELS["first_come"], "value": "first_come"},
+                        {"label": POLICY_LABELS["urgency_first"], "value": "urgency_first"},
+                    ],
+                    value="first_come",
+                    clearable=False,
+                ),
+            ], className="field"),
+
+            html.Button("Run scenario", id="run-scenario", n_clicks=0),
+        ], className="control-grid"),
+        html.Div(id="scenario-line", className="scenario-line"),
+    ], className="panel"),
+
+    html.Div(id="metric-cards", className="metrics"),
+
     html.Div([
         html.Section([
+            html.H2("Selected policy · visit queue"),
+            html.P(
+                "Only Error and Review results create visits. Times are relative to the simulation start.",
+                className="muted",
+            ),
+            html.Div(id="visit-table"),
+        ], className="panel"),
+
+        html.Div([
+            html.Section([
+                html.H2("A vs B · same workload"),
+                html.P(
+                    "This comparison holds the seed and caregiver count constant. Deadlines and Policy C are not wired in yet.",
+                    className="muted",
+                ),
+                html.Div(id="policy-comparison"),
+                html.Div([
+                    html.Strong("Current scope: "),
+                    "Policies A and B use the shared waiting queue. The 15/30/45-minute targets, alternate target sets, late-rate reporting, and least-time-to-spare policy come next.",
+                ], className="policy-note"),
+            ], className="panel"),
+
+            html.Section([
+                html.H2("Travel time lookup"),
+                html.Div([
+                    html.Div([
+                        html.Label("From", htmlFor="from-house"),
+                        dcc.Dropdown(id="from-house", options=location_options, value=0, clearable=False),
+                    ], className="field"),
+                    html.Div([
+                        html.Label("To", htmlFor="to-house"),
+                        dcc.Dropdown(id="to-house", options=location_options, value=1, clearable=False),
+                    ], className="field"),
+                ], className="lookup-grid"),
+                html.Div(id="travel-time-output", className="lookup-result"),
+            ], className="panel"),
+        ]),
+    ], className="two-column"),
+
+    html.Section([
+        html.H2("Building drilldown"),
+        html.P(
+            "Inspect the detector result, dispatch timing, and underlying sensor events for any building in the selected run.",
+            className="muted",
+        ),
+        html.Div([
             html.Label("Resident building", htmlFor="building"),
-            # Building 0 is the caregiver's starting location.
-            dcc.Dropdown(id="building", options=location_options[1:], value=2, clearable=False),
-            html.Div(id="recording-output"),
-        ]),
-        html.Section([
-            html.H2("Travel Time Lookup"),
-            html.Label("From", htmlFor="from-house"),
-            dcc.Dropdown(id="from-house", options=location_options),
-            html.Label("To", htmlFor="to-house"),
-            dcc.Dropdown(id="to-house", options=location_options),
-            html.P(id="travel-time-output"),
-        ]),
-    ], className="columns"),
+            dcc.Dropdown(
+                id="building",
+                options=resident_options,
+                value=1,
+                clearable=False,
+            ),
+        ], className="field"),
+        html.Div(id="building-detail"),
+    ], className="panel"),
 ])
-# Recreate the seeded draws up through the requested scenario.
-def assign_recordings(seed, scenario):
-    generator = random.Random(seed)
-    resident_count = len(NAMES) - 1
-    for _ in range(scenario):
-        assignments = generator.sample(recording_names, resident_count)
-    return assignments
 
+
+# ---------------------------------------------------------
+# RUN SELECTED SCENARIO + A/B COMPARISON
+# ---------------------------------------------------------
 
 @app.callback(
-    Output("seed", "value"),
-    Output("sequence", "data"),
-    Output("assignments", "data"),
-    Output("scenario-label", "children"),
-    Input("seed", "value"),
-    Input("restart", "n_clicks"),
-    Input("refresh", "n_clicks"),
-    State("sequence", "data"),
+    Output("scenario-settings", "data"),
+    Output("scenario-line", "children"),
+    Output("metric-cards", "children"),
+    Output("visit-table", "children"),
+    Output("policy-comparison", "children"),
+    Input("run-scenario", "n_clicks"),
+    State("seed", "value"),
+    State("caregiver-count", "value"),
+    State("policy", "value"),
 )
-def show_scenario(seed, restart_clicks, refresh_clicks, previous):
-    # A new seed or a restart begins at scenario 1.
-    scenario = 1
-    if ctx.triggered_id is None and previous:
-        # Refreshing the tab restores the seed and advances one scenario.
-        seed = previous["seed"]
-        scenario = previous["scenario"] + 1
+def run_scenario(n_clicks, seed, caregiver_count, policy):
+    try:
+        if seed is None or int(seed) != seed:
+            raise ValueError("Seed must be a whole number.")
 
-    elif ctx.triggered_id == "refresh" and previous and seed == previous["seed"]:
-        scenario = previous["scenario"] + 1
+        seed = int(seed)
+        caregiver_count = int(caregiver_count)
 
-    if seed is None or int(seed) != seed:
-        return seed, None, [], "Enter a whole-number seed and press Enter to start."
+        selected_report = Simulation(events).run(
+            seed,
+            caregiver_count=caregiver_count,
+            policy=policy,
+        )
 
-    seed = int(seed)
-    sequence = {"seed": seed, "scenario": scenario}
-    assignments = assign_recordings(seed, scenario)
-    return seed, sequence, assignments, f"Seed {seed} · Scenario {scenario}"
+        first_report = Simulation(events).run(
+            seed,
+            caregiver_count=caregiver_count,
+            policy="first_come",
+        )
 
+        urgency_report = Simulation(events).run(
+            seed,
+            caregiver_count=caregiver_count,
+            policy="urgency_first",
+        )
 
-# Switching buildings reads from the same list until a new scenario starts.
-@app.callback(
-    Output("recording-output", "children"),
-    Input("assignments", "data"),
-    Input("building", "value"),
-)
-def show_recording(assignments, building):
-    if not assignments or building is None:
-        return []
+    except (TypeError, ValueError) as error:
+        return (
+            None,
+            html.Span(f"Cannot run scenario: {error}"),
+            [],
+            html.P("Fix the scenario settings and run again.", className="muted"),
+            [],
+        )
 
-    # Building 1 uses the first recording in the list (index 0).
-    filename = assignments[building - 1]
+    metrics = build_metrics(selected_report)
 
-    # Run the simulation once for the selected recording and resident building.
-    result = simulate_response(events, filename, building)
-    selected_events = result["replayed_events"]
-    status = result["result"]
-    report = [
-        html.H2(f"Recording result for {result['building']}"),
-        html.P(f"Assigned recording: {filename}"),
-        html.P(f"Activity: {result['activity']} | Detector result: {status}"),
+    settings = {
+        "seed": seed,
+        "caregiver_count": caregiver_count,
+        "policy": policy,
+    }
+
+    scenario_line = [
+        html.Span([html.Strong("Seed: "), str(seed)]),
+        html.Span([html.Strong("Staffing: "), f"{caregiver_count} caregiver(s)"]),
+        html.Span([html.Strong("Policy: "), POLICY_LABELS[policy]]),
     ]
 
-    if status == "Error" or status == "Review":
-        report.append(html.P(f"Priority: {result['priority']}"))
-        # These three times are measured from the start of the recording.
-        report.append(html.H3("Time since recording started (min:sec)"))
-        report.append(html.Ul([
-            html.Li(f"{format_time(round(result['alert_seconds']))} — Alert triggered"),
-            html.Li(f"{format_time(round(result['dispatch_seconds']))} — Caregiver dispatched"),
-            html.Li(f"{format_time(round(result['arrival_seconds']))} — Caregiver arrived"),
-        ]))
-        duration = format_time(round(result["response_seconds"]))
-        report.append(html.P(f"Time from alert to arrival: {duration} (min:sec)"))
-    elif status == "Unknown":
-        report.append(html.P("No detection rule for this activity. No caregiver dispatched."))
+    cards = [
+        metric_card("Buildings", "44"),
+        metric_card("Visits", str(metrics["visits"]), "Error + Review"),
+        metric_card("Errors", str(metrics["errors"])),
+        metric_card("Reviews", str(metrics["reviews"])),
+        metric_card("Median response", display_time(metrics["median_response"]), "alert → arrival"),
+        metric_card("Longest response", display_time(metrics["longest_response"]), "alert → arrival"),
+    ]
+
+    return (
+        settings,
+        scenario_line,
+        cards,
+        build_visit_table(selected_report),
+        build_comparison_table(first_report, urgency_report),
+    )
+
+
+# ---------------------------------------------------------
+# BUILDING DRILLDOWN
+# ---------------------------------------------------------
+
+@app.callback(
+    Output("building-detail", "children"),
+    Input("scenario-settings", "data"),
+    Input("building", "value"),
+)
+def show_building(settings, building):
+    if not settings or building is None:
+        return html.P("Run a scenario to inspect a building.", className="muted")
+
+    report = Simulation(events).run(
+        settings["seed"],
+        caregiver_count=settings["caregiver_count"],
+        policy=settings["policy"],
+    )
+
+    result = report["buildings"][building]
+    recording_events = result["replayed_events"].fillna("")
+
+    detail_items = [
+        ("Recording", result["recording"]),
+        ("Activity", result["activity"]),
+        ("Result", result["result"]),
+        ("Priority", result.get("priority") or "—"),
+    ]
+
+    if "alert_seconds" in result:
+        detail_items.extend([
+            ("Caregiver", f"Caregiver {result['caregiver_number']}"),
+            ("Alert", display_time(result["alert_seconds"])),
+            ("Decision", display_time(result["decision_seconds"])),
+            ("Arrival", display_time(result["arrival_seconds"])),
+            ("Response", display_time(result["response_seconds"])),
+            ("Travel", display_time(result["travel_seconds"])),
+            ("From", NAMES[result["from_building"]]),
+        ])
     else:
-        report.append(html.P("No alert detected. No caregiver dispatched."))
+        detail_items.append(("Dispatch", "No visit required"))
 
-    header = html.Tr([
-        html.Th("Date"),
-        html.Th("Time"),
-        html.Th("Sensor"),
-        html.Th("Message"),
-    ])
+    detail_grid = html.Div([
+        html.Div([
+            html.Span(label),
+            html.Strong(value),
+        ], className="detail-item")
+        for label, value in detail_items
+    ], className="detail-grid")
 
-    # Add one table row for each sensor event.
-    rows = []
-    for index, event in selected_events.fillna("").iterrows():
-        rows.append(html.Tr([
+    sensor_rows = []
+    for _, event in recording_events.iterrows():
+        sensor_rows.append(html.Tr([
             html.Td(str(event["date"])),
             html.Td(str(event["time"])),
             html.Td(str(event["sensor"])),
             html.Td(str(event["message"])),
         ]))
 
-    table = html.Table([html.Thead(header), html.Tbody(rows)])
-    report.append(html.Details([html.Summary(f"View {len(rows)} sensor events"), table]))
-    return report
+    sensor_table = html.Div(
+        html.Table([
+            html.Thead(html.Tr([
+                html.Th("Date"),
+                html.Th("Time"),
+                html.Th("Sensor"),
+                html.Th("Message"),
+            ])),
+            html.Tbody(sensor_rows),
+        ]),
+        className="table-wrap",
+    )
+
+    return [
+        html.Div([
+            html.H3(f"Building {building}"),
+            html.Span(result["result"], className=status_class(result["result"])),
+        ]),
+        detail_grid,
+        html.Details([
+            html.Summary(f"View {len(sensor_rows)} sensor events"),
+            sensor_table,
+        ]),
+    ]
 
 
-# Update the travel time when either location changes.
+# ---------------------------------------------------------
+# TRAVEL LOOKUP
+# ---------------------------------------------------------
+
 @app.callback(
     Output("travel-time-output", "children"),
     Input("from-house", "value"),
     Input("to-house", "value"),
 )
 def show_travel_time(from_house, to_house):
-    # None means no selection. Index 0 is the caregiver's house.
     if from_house is None or to_house is None:
-        return "Choose a starting location and a destination."
+        return "Choose both locations."
 
     seconds = travel_time(from_house, to_house)
-    return f"Travel time: {format_time(seconds)}"
+    return f"{format_time(seconds)} min:sec"
 
 
 if __name__ == "__main__":
