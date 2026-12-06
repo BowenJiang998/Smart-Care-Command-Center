@@ -233,7 +233,12 @@ def start_run(run_clicks, repeat_clicks, chosen_day, robot_count, demand_level, 
         # Repeat the displayed date and fleet even if the input controls were edited.
         chosen_day = previous["day"]
         robot_count = previous["robot_count"]
-    elif previous and chosen_day == previous["day"] and robot_count == previous["robot_count"]:
+    elif (
+                previous
+                and chosen_day == previous["day"]
+                and robot_count == previous["robot_count"]
+                and demand_level == previous.get("demand_level", "normal")
+        ):
         return no_update, "Use Repeat this day for another run of the displayed date."
 
     try:
@@ -256,9 +261,15 @@ def start_run(run_clicks, repeat_clicks, chosen_day, robot_count, demand_level, 
         return no_update, f"Could not run the simulation. {error}"
 
     counts[chosen_day] = run_number
-    return {"day": chosen_day, "number": run_number, "counts": counts,
-            "robot_count": robot_count, "activity_count": len(schedule), "reports": reports}, ""
-
+    return {
+        "day": chosen_day,
+        "number": run_number,
+        "counts": counts,
+        "robot_count": robot_count,
+        "demand_level": demand_level,
+        "activity_count": len(schedule),
+        "reports": reports
+    }, ""
 
 @app.callback(
     Output("results", "hidden"), Output("run-heading", "children"),
