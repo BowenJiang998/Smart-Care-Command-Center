@@ -6,6 +6,7 @@ import math
 import random
 from statistics import median
 
+
 import networkx as nx
 import plotly.graph_objects as go
 from dash import Dash, Input, Output, State, ctx, dcc, html, no_update
@@ -17,6 +18,7 @@ from Dataloader import load_events
 from distance import NAMES, Positions, format_time, carerobot_house, travel_time
 from detector import detect_recording
 from responseScoring import format_late_rate, score_report
+from peakdemand import apply_demand
 
 
 events = load_events()
@@ -97,6 +99,16 @@ def layout():
                     id="day", date=date.today(), display_format="YYYY-MM-DD",
                     min_date_allowed=date(1900, 1, 1), max_date_allowed=date(2100, 12, 31))),
                 field("Care robots", dcc.Dropdown(id="fleet", options=[1, 2, 3], value=1, clearable=False)),
+                field("Demand level", dcc.Dropdown(
+                    id="demand-level",
+                    options=[
+                        {"label": "Normal (24 hours)", "value": "normal"},
+                        {"label": "High (8 hours)", "value": "high"},
+                        {"label": "Peak (4 hours)", "value": "peak"},
+                    ],
+                    value="normal",
+                    clearable=False
+                )),
                 field("Dispatch policy", dcc.Dropdown(id="policy", options=policies,
                                                       value="first_come", clearable=False)),
                 html.Button("Run selected day", id="run-day"),
@@ -208,12 +220,13 @@ def dispatch_day(schedule, carerobot_count, policy):
     Output("current-run", "data"), Output("message", "children"),
     Input("run-day", "n_clicks"), Input("repeat-day", "n_clicks"),
     State("day", "date"), State("fleet", "value"),
+State("demand-level", "value"),
     State("current-run", "data"),
     prevent_initial_call=True,
     running=[(Output("run-day", "disabled"), True, False),
              (Output("repeat-day", "disabled"), True, False)],
 )
-def start_run(run_clicks, repeat_clicks, chosen_day, robot_count, previous):
+def start_run(run_clicks, repeat_clicks, chosen_day, robot_count, demand_level, previous):
     if ctx.triggered_id == "repeat-day":
         if not previous:
             raise PreventUpdate
@@ -234,7 +247,11 @@ def start_run(run_clicks, repeat_clicks, chosen_day, robot_count, previous):
         seed = f"{chosen_day}-run-{run_number}"
 
         schedule = schedule_day(seed)
-        reports = {policy: dispatch_day(schedule, robot_count, policy) for policy in policies}
+        schedule = apply_demand(schedule, demand_level)
+        reports = {
+            policy: dispatch_day(schedule, robot_count, policy)
+            for policy in policies
+        }
     except (TypeError, ValueError) as error:
         return no_update, f"Could not run the simulation. {error}"
 
