@@ -3,6 +3,9 @@
 # Description: This class assigns recordings to 44 resident buildings and dispatches caregivers using a selectable waiting-queue policy.
 
 # Convert the detector's simulated activity priorities into sortable numbers.
+from route_map import travel_time
+from responseScoring import TARGET_MINUTES
+
 PRIORITY_RANK = {
     "P1": 1,
     "P2": 2,
@@ -10,7 +13,7 @@ PRIORITY_RANK = {
 }
 
 
-def _first_come_key(alert, buildings):
+def _first_come_key(alert, buildings, robot_at=None):
     """
     Policy A: first come, first served.
 
@@ -23,7 +26,7 @@ def _first_come_key(alert, buildings):
     )
 
 
-def _urgency_first_key(alert, buildings):
+def _urgency_first_key(alert, buildings, robot_at=None):
     """
     Policy B: urgency first.
 
@@ -63,16 +66,56 @@ def _urgency_first_key(alert, buildings):
     )
 
 
+def _closest_first_key(alert, buildings, robot_at=None):
+    """
+    Policy C: closest first.
+
+    Choose the waiting alert the free robot can reach fastest
+    from the building where it is right now.
+    """
+    return (
+        travel_time(robot_at, alert["building"]),
+        alert["alert_seconds"],
+        alert["building"],
+    )
+
+
+
+def _deadline_first_key(alert, buildings, robot_at=None):
+    """
+    Policy D: deadline first.
+
+    Every alert has a response target time:
+        Cooking Error 25 min, Other Error 35 min, Review 45 min.
+    Choose the waiting alert whose deadline comes soonest.
+
+    """
+    if alert["result"] == "Review":
+        group = "Review"
+    elif alert["activity"] == "Cooking":
+        group = "Cooking Error"
+    else:
+        group = "Other Error"
+
+    deadline = alert["alert_seconds"] + TARGET_MINUTES[group] * 60
+    return (
+        deadline,
+        alert["building"],
+    )
+
+
 POLICY_KEYS = {
     "first_come": _first_come_key,
     "urgency_first": _urgency_first_key,
+    "closest_first": _closest_first_key,
+    "deadline_first": _deadline_first_key,
 }
 
 
 def validate_policy(policy):
     """Check the policy name before starting a simulation."""
     if policy not in POLICY_KEYS:
-        raise ValueError("Unknown policy. Use 'first_come' or 'urgency_first'.")
+        raise ValueError(f"Unknown policy. Use one of: {', '.join(POLICY_KEYS)}.")
 
 
 def choose_alert(waiting_alerts, buildings, policy):

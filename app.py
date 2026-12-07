@@ -1,52 +1,24 @@
 """Dash dashboard for the 24-hour care robot simulation."""
 
-from collections import defaultdict
 from datetime import date
-import math
-import random
-from statistics import median
 
-
-import networkx as nx
 import plotly.graph_objects as go
 from dash import Dash, Input, Output, State, ctx, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 
-from carerobot_class import Carerobot
-from policy import POLICY_KEYS
-from Dataloader import load_events
-from distance import NAMES, Positions, format_time, carerobot_house, travel_time
-from detector import detect_recording
-from responseScoring import format_late_rate, score_report
-from peakdemand import apply_demand
+from distance import NAMES, Positions, format_time, carerobot_house
+from route_map import ROADS, road_path, travel_time
+from responseScoring import format_late_rate
+from neighborhood_simulation_class import DailySimulation
 
 
-events = load_events()
-
-def recording_catalog(sensor_events):
-    # Detect each recording once. The assigned house and time change on each run.
-    catalog = {}
-    participants = defaultdict(dict)
-    for name, rows in sensor_events.groupby("source_file"):
-        participant, task, extension = name.rsplit(".", 2)
-        if extension != "csv" or task not in {"t1", "t2", "t3", "t4", "t5"}:
-            raise ValueError(f"Unexpected recording filename: {name}")
-        start = rows["timestamp"].min()
-        duration = (rows["timestamp"].max() - start).total_seconds()
-        result = detect_recording(rows)
-        alert_time = result.pop("alert_time")
-        if result["result"] in ("Error", "Review"):
-            result["alert_offset"] = (alert_time - start).total_seconds()
-        result["latest_start"] = 86399 - math.ceil(duration)
-        if result["latest_start"] < 0:
-            raise ValueError(f"{name} is too long for a 24-hour day.")
-        catalog[name] = result
-        participants[participant][task] = name
-    return catalog, participants
-
-
-catalog, participants = recording_catalog(events)
-policies = {"first_come": "First come, first served", "urgency_first": "Urgency first"}
+simulation = DailySimulation()
+policies = {
+    "first_come": "First come, first served",
+    "urgency_first": "Urgency first",
+    "closest_first": "Closest first",
+    "deadline_first": "Deadline first",
+}
 locations = [{"label": name, "value": i} for i, name in enumerate(NAMES)]
 app = Dash(__name__, title="Smart Care Command Center")
 
@@ -66,6 +38,15 @@ button:focus-visible{outline:3px solid #e4a22c} .scroll{overflow:auto}
 table{border-collapse:collapse;width:100%;font-size:14px} th,td{text-align:left;padding:8px;
 border-bottom:1px solid #d7e2eb;white-space:nowrap} th{background:#eef5fb}
 p{margin:9px 0} .notice{color:#984015} .after{margin-top:12px}
+header p{margin:6px 0 0;opacity:.85} .scroll{max-height:440px}
+th{position:sticky;top:0;z-index:1} tbody tr:hover{background:#f6f9fc}
+.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:13px;font-weight:bold}
+.Error{background:#fde3df;color:#a42a1c} .Review{background:#fdf0d5;color:#8a5a00}
+.Normal{background:#e0f3e6;color:#1d6b38} .Unknown{background:#eceff2;color:#56636f}
+.muted{color:#8a99a8}
+.cards{display:flex;gap:12px;flex-wrap:wrap;margin-top:14px}
+.card{flex:1;min-width:150px;background:#f6f9fc;border:1px solid #d7e2eb;border-radius:10px;padding:12px 14px}
+.card strong{display:block;font-size:24px} .card span{font-size:13px;color:#56636f}
 </style></head>""")
 
 
@@ -80,6 +61,15 @@ def table(headers, rows):
     ]), className="scroll")
 
 
+def badge(result):
+    """Coloured label for a detector result (Error, Review, Normal or Unknown)."""
+    return html.Span(result, className=f"badge {result}")
+
+
+def display_duration(seconds):
+    return format_time(round(seconds)) if seconds is not None else "—"
+
+
 def clock(seconds):
     day, seconds = divmod(round(seconds), 86400)
     hour, seconds = divmod(seconds, 3600)
@@ -90,7 +80,8 @@ def clock(seconds):
 
 def layout():
     return html.Main([
-        html.Header(html.H1("Smart Care Command Center")),
+        html.Header([html.H1("Smart Care Command Center"),
+                     html.P("Simulated care robot dispatch for 44 resident buildings")]),
         dcc.Store(id="current-run"),  # One tab's current reports and per-date run counts.
         html.Section([
             html.H2("24-hour simulation"),
@@ -98,7 +89,7 @@ def layout():
                 field("Simulation date", dcc.DatePickerSingle(
                     id="day", date=date.today(), display_format="YYYY-MM-DD",
                     min_date_allowed=date(1900, 1, 1), max_date_allowed=date(2100, 12, 31))),
-                field("Care robots", dcc.Dropdown(id="fleet", options=[1, 2, 3], value=1, clearable=False)),
+                field("Care robots", dcc.Input(id="fleet", type="number", value=1, min=1, step=1)),
                 field("Demand level", dcc.Dropdown(
                     id="demand-level",
                     options=[
@@ -118,6 +109,7 @@ def layout():
         html.Div([
             html.Section([
                 html.H2(id="run-heading"),
+                html.Div(id="summary-cards", className="cards"),
                 html.P("Repeat this day for a new scenario, or choose another date above and click Run selected day."),
                 html.Button("Repeat this day", id="repeat-day"),
             ]),
@@ -127,8 +119,15 @@ def layout():
                 html.Div([
                     field("Robot", dcc.Dropdown(id="robot", clearable=False)),
                 ], className="controls"),
-                dcc.Graph(id="map", config={"displaylogo": False, "scrollZoom": False}),
-                html.Div(id="itinerary"),
+                dcc.Store(id="robot-trips"),
+                html.Div([
+                    field("Trip", dcc.Dropdown(id="trip", clearable=False)),
+                    html.Button("Previous", id="prev-trip"),
+                    html.Button("Next", id="next-trip"),
+                ], id="trip-controls", className="controls after"),
+                html.Div(id="trip-summary", role="status", className="after"),
+                dcc.Graph(id="map", config={"displayModeBar": False, "scrollZoom": False}),
+                html.Details([html.Summary("Full itinerary"), html.Div(id="itinerary")]),
             ]),
             html.Section([html.H2("All visits in dispatch order"), html.Div(id="queue")]),
             html.Section([
@@ -152,124 +151,37 @@ def layout():
 app.layout = layout
 
 
-def schedule_day(seed):
-    """Give each house one participant and a random number of daily activities."""
-    rng = random.Random(seed)
-    houses = len(NAMES) - 1
-    complete = sorted(person for person, tasks in participants.items() if len(tasks) == 5)
-    if len(complete) < houses:
-        raise ValueError(f"Need {houses} participants with five distinct tasks each.")
-    residents = rng.sample(complete, houses)
-
-    activities = {}
-    for building, resident in enumerate(residents, start=1):
-        recordings = sorted(participants[resident].values())
-        activity_count = rng.randint(3, 10)
-        for occurrence in range(1, activity_count + 1):
-            # A resident can repeat a task. Give every occurrence its own ID
-            # so two uses of the same CSV both appear in the queue and report.
-            event_id = f"B{building:02d}-{occurrence:02d}"
-            name = rng.choice(recordings)
-            activity = catalog[name].copy()
-            activity["building"] = building
-            activity["start_seconds"] = rng.randint(0, activity.pop("latest_start"))
-            if "alert_offset" in activity:
-                activity["alert_seconds"] = activity["start_seconds"] + activity.pop("alert_offset")
-            activities[event_id] = activity
-    return activities
-
-
-def dispatch_day(schedule, carerobot_count, policy):
-    """Serve alerts in time order or urgency order with an independent fleet."""
-    activities = {event_id: activity.copy() for event_id, activity in schedule.items()}
-    fleet = [Carerobot() for _ in range(carerobot_count)]
-    pending = [event_id for event_id, activity in activities.items() if "alert_seconds" in activity]
-    order = []
-
-    # The team's urgency rule looks up the result by building. Give it the
-    # specific activity being ranked, including when two alerts share a house.
-    def rank(event_id):
-        activity = activities[event_id]
-        building = activity["building"]
-        return POLICY_KEYS[policy](activity, {building: activity}), event_id
-
-    while pending:
-        index = min(range(len(fleet)), key=lambda i: fleet[i].getAvailableSeconds())
-        robot = fleet[index]
-        earliest = min(activities[event_id]["alert_seconds"] for event_id in pending)
-        decision = max(earliest, robot.getAvailableSeconds())
-        waiting = [event_id for event_id in pending if activities[event_id]["alert_seconds"] <= decision]
-        event_id = min(waiting, key=rank)
-        pending.remove(event_id)
-
-        visit = activities[event_id]
-        visit["decision_seconds"] = decision
-        visit["carerobot_number"] = index + 1
-        visit["from_building"] = robot.getCurrentBuilding()
-        visit.update(robot.respond_to_alert(visit["building"], visit["alert_seconds"]))
-        visit["available_seconds"] = robot.getAvailableSeconds()
-        order.append(event_id)
-
-    # score_report looks up each entry in visit_order. Use occurrence IDs as
-    # its lookup keys so every visit to the same physical house gets scored.
-    scores = score_report({"buildings": activities, "visit_order": order})["groups"]
-    return {"activities": activities, "order": order, "scores": scores}
-
-
 @app.callback(
     Output("current-run", "data"), Output("message", "children"),
     Input("run-day", "n_clicks"), Input("repeat-day", "n_clicks"),
     State("day", "date"), State("fleet", "value"),
-State("demand-level", "value"),
+    State("demand-level", "value"),
     State("current-run", "data"),
     prevent_initial_call=True,
     running=[(Output("run-day", "disabled"), True, False),
              (Output("repeat-day", "disabled"), True, False)],
 )
 def start_run(run_clicks, repeat_clicks, chosen_day, robot_count, demand_level, previous):
-    if ctx.triggered_id == "repeat-day":
-        if not previous:
-            raise PreventUpdate
-        # Repeat the displayed date and fleet even if the input controls were edited.
-        chosen_day = previous["day"]
-        robot_count = previous["robot_count"]
-    elif (
-                previous
-                and chosen_day == previous["day"]
-                and robot_count == previous["robot_count"]
-                and demand_level == previous.get("demand_level", "normal")
-        ):
+    repeat = ctx.triggered_id == "repeat-day"
+    if repeat and not previous:
+        raise PreventUpdate
+    if not repeat and (not isinstance(robot_count, int) or robot_count < 1):
+        return no_update, "Enter a whole number of care robots (1 or more)."
+    if (
+        not repeat and previous
+        and chosen_day == previous["day"]
+        and robot_count == previous["robot_count"]
+        and demand_level == previous.get("demand_level", "normal")
+    ):
         return no_update, "Use Repeat this day for another run of the displayed date."
 
     try:
-        chosen_day = date.fromisoformat(chosen_day).isoformat()
-        counts = dict(previous["counts"]) if previous else {}
-        if previous and ctx.triggered_id == "run-day" and chosen_day == previous["day"]:
-            # A fleet-size comparison should reuse the displayed scenario.
-            run_number = previous["number"]
-        else:
-            run_number = counts.get(chosen_day, 0) + 1
-        seed = f"{chosen_day}-run-{run_number}"
-
-        schedule = schedule_day(seed)
-        schedule = apply_demand(schedule, demand_level)
-        reports = {
-            policy: dispatch_day(schedule, robot_count, policy)
-            for policy in policies
-        }
+        # Pass the control values to the simulation and display the returned report.
+        report = simulation.run_day(chosen_day, robot_count, demand_level, previous, repeat)
+        return report, ""
     except (TypeError, ValueError) as error:
         return no_update, f"Could not run the simulation. {error}"
 
-    counts[chosen_day] = run_number
-    return {
-        "day": chosen_day,
-        "number": run_number,
-        "counts": counts,
-        "robot_count": robot_count,
-        "demand_level": demand_level,
-        "activity_count": len(schedule),
-        "reports": reports
-    }, ""
 
 @app.callback(
     Output("results", "hidden"), Output("run-heading", "children"),
@@ -282,14 +194,12 @@ def show_run(run):
 
     rows = []
     for policy, report in run["reports"].items():
-        visits = [report["activities"][name] for name in report["order"]]
-        times = [v["response_seconds"] for v in visits]
+        metrics = report["metrics"]
         scores = report["scores"]
-        rows.append([policies[policy], len(visits),
-                     sum(v["decision_seconds"] > v["alert_seconds"] for v in visits),
-                     format_time(round(median(times))) if times else "—",
-                     format_time(round(max(times))) if times else "—",
-                     format_time(round(sum(v["travel_seconds"] for v in visits))),
+        rows.append([policies[policy], metrics["visits"], metrics["waited"],
+                     display_duration(metrics["median_response"]),
+                     display_duration(metrics["longest_response"]),
+                     display_duration(metrics["travel_seconds"]),
                      format_late_rate(scores["Cooking Error"]), format_late_rate(scores["Other Error"]),
                      format_late_rate(scores["Review"]), format_late_rate(scores["Total"])])
     comparison = table(["Policy", "Visits", "Waited for a robot", "Median response", "Longest response", "Total travel",
@@ -299,62 +209,122 @@ def show_run(run):
     return False, heading, comparison, robots, 1
 
 
-def route_figure(visits):
-    # Use the robot's recorded trips and the coordinates from distance.py.
-    graph = nx.MultiDiGraph()
-    graph.add_nodes_from(range(len(NAMES)))
-    for dest, visit in visits:
-        graph.add_edge(visit["from_building"], dest)
-
+def route_figure(visit):
+    """Draw the road network and the selected trip along its shortest road route."""
     fig = go.Figure()
-    for origin, dest in graph.edges():
-        x0, y0 = Positions[origin]
-        x1, y1 = Positions[dest]
-        fig.add_annotation(x=x1, y=y1, ax=x0, ay=y0, xref="x", yref="y", axref="x", ayref="y",
-                           text="", showarrow=True, arrowhead=3, arrowsize=1.5, arrowwidth=2,
-                           arrowcolor="#26689f", standoff=12)
 
-    fig.add_scatter(x=[Positions[n][0] for n in graph], y=[Positions[n][1] for n in graph],
-                    mode="markers", text=NAMES, marker=dict(color="#a9bccd", size=9),
-                    hovertemplate="%{text}<extra></extra>")
-    x, y = Positions[carerobot_house]
-    fig.add_scatter(x=[x], y=[y], mode="markers+text", text=["Base"], textposition="middle left",
-                    marker=dict(symbol="square", color="#167759", size=14),
-                    hovertemplate="Robot base<extra></extra>")
-    if visits:
-        stops = defaultdict(list)
-        for number, (building, visit) in enumerate(visits, start=1):
-            stops[building].append((number, visit))
-        fig.add_scatter(
-            x=[Positions[b][0] for b in stops], y=[Positions[b][1] for b in stops],
-            mode="markers+text", marker=dict(color="#154574", size=27), textfont=dict(color="white"),
-            text=[str(items[0][0]) + ("+" if len(items) > 1 else "") for items in stops.values()],
-            hovertext=[NAMES[b] + "<br>" + "<br>".join(
-                f"Stop {i} · {v['activity']} · {clock(v['arrival_seconds'])}" for i, v in items)
-                for b, items in stops.items()], hovertemplate="%{hovertext}<extra></extra>")
-    fig.update_layout(height=460, margin=dict(t=10, b=10, l=20, r=20), showlegend=False,
-                      xaxis=dict(visible=False, range=[-590, 540]),
-                      yaxis=dict(visible=False, range=[-520, 520], scaleanchor="x", scaleratio=1))
+    # Every road in the NetworkX graph, drawn as a thin grey line.
+    for a, b in ROADS.edges():
+        fig.add_scatter(x=[Positions[a][0], Positions[b][0]], y=[Positions[a][1], Positions[b][1]],
+                        mode="lines", line=dict(color="#dde5ec", width=1),
+                        hoverinfo="skip", showlegend=False)
+
+    # Every location as a grey dot.
+    fig.add_scatter(x=[x for x, y in Positions], y=[y for x, y in Positions],
+                    mode="markers", marker=dict(size=7, color="#c4cfd7"), text=NAMES,
+                    hovertemplate="%{text}<extra></extra>", showlegend=False)
+
+    def location(number, label, symbol, color):
+        x, y = Positions[number]
+        fig.add_scatter(x=[x], y=[y], mode="markers", name=label, text=[NAMES[number]],
+                        marker=dict(symbol=symbol, size=14, color=color, line=dict(width=1, color="white")),
+                        hovertemplate=label + " · %{text}<extra></extra>")
+
+    location(carerobot_house, "Base", "square", "#68788a")
+
+    if visit:
+        origin, destination = visit["from_building"], visit["building"]
+        path = road_path(origin, destination)  # NetworkX shortest route
+        if len(path) > 1:
+            # The road the robot walks, through every building on the way.
+            fig.add_scatter(x=[Positions[n][0] for n in path], y=[Positions[n][1] for n in path],
+                            mode="lines", line=dict(color="#205984", width=3),
+                            name="Route", hoverinfo="skip")
+            # An arrowhead on the last part of the route shows the direction.
+            (x0, y0), (x1, y1) = Positions[path[-2]], Positions[path[-1]]
+            fig.add_annotation(x=x1, y=y1, ax=x0, ay=y0, xref="x", yref="y", axref="x", ayref="y",
+                               text="", showarrow=True, arrowhead=3, arrowsize=1.2, arrowwidth=2.5,
+                               arrowcolor="#205984", standoff=7)
+            location(origin, "Departure", "circle", "#16658a")
+            location(destination, "Arrival", "diamond", "#b2540e")
+        else:
+            location(origin, "Same building", "diamond", "#b2540e")
+
+    fig.update_layout(height=410, margin=dict(t=8, b=5, l=12, r=12), plot_bgcolor="#f6f9fc",
+                      legend=dict(orientation="h", x=0.5, xanchor="center", y=-0.02),
+                      xaxis=dict(visible=False, range=[-540, 540], fixedrange=True),
+                      yaxis=dict(visible=False, range=[-520, 520], fixedrange=True,
+                                 scaleanchor="x", scaleratio=1))
     return fig
 
 
-@app.callback(Output("map", "figure"), Output("itinerary", "children"), Output("route-heading", "children"),
+@app.callback(Output("robot-trips", "data"), Output("itinerary", "children"), Output("route-heading", "children"),
               Input("current-run", "data"), Input("policy", "value"), Input("robot", "value"))
 def show_route(run, policy, robot):
     if not run or robot is None:
         raise PreventUpdate
     report = run["reports"][policy]
-    visits = []
-    for name in report["order"]:
-        visit = report["activities"][name]
+    trips = []
+    for event_id in report["order"]:
+        visit = report["activities"][event_id]
         if visit["carerobot_number"] == robot:
-            visits.append((visit["building"], visit))
-    rows = [[i, NAMES[v["from_building"]], NAMES[b], v["recording"], clock(v["dispatch_seconds"]),
-             clock(v["arrival_seconds"]), format_time(round(v["travel_seconds"]))]
-            for i, (b, v) in enumerate(visits, 1)]
-    itinerary = table(["Stop", "From", "To", "Recording", "Depart", "Arrive", "Travel"], rows) if rows else (
-        f"Robot {robot} stayed at the base for this run.")
-    return route_figure(visits), itinerary, f"Robot {robot} route · {policies[policy]}"
+            trips.append(visit)
+
+    rows = [[i, NAMES[v["from_building"]], NAMES[v["building"]],
+             clock(v["dispatch_seconds"]), clock(v["arrival_seconds"]), format_time(round(v["travel_seconds"]))]
+            for i, v in enumerate(trips, 1)]
+    itinerary = table(["Stop", "From", "To", "Depart", "Arrive", "Travel"], rows) if rows else "No visits."
+    return trips, itinerary, f"Robot {robot} route · {policies[policy]}"
+
+
+@app.callback(Output("trip", "options"), Output("trip", "value"),
+              Input("robot-trips", "data"), Input("prev-trip", "n_clicks"), Input("next-trip", "n_clicks"),
+              State("trip", "value"))
+def select_trip(trips, prev_clicks, next_clicks, current):
+    if not trips:
+        return [], None
+    # Reset to stop 1 when the user changes the robot, policy, or simulation run.
+    if ctx.triggered_id in ("prev-trip", "next-trip"):
+        change = 1 if ctx.triggered_id == "next-trip" else -1
+        return no_update, max(1, min(len(trips), (current or 1) + change))
+    options = [{"label": f"Stop {i} · {NAMES[v['building']]} · {clock(v['arrival_seconds'])}", "value": i}
+               for i, v in enumerate(trips, 1)]
+    return options, 1
+
+
+@app.callback(Output("map", "figure"), Output("trip-summary", "children"),
+              Output("prev-trip", "disabled"), Output("next-trip", "disabled"), Output("trip", "disabled"),
+              Input("robot-trips", "data"), Input("trip", "value"))
+def draw_trip(trips, stop):
+    if not trips:
+        return route_figure(None), "This robot stayed at the base.", True, True, True
+    stop = min(max(stop or 1, 1), len(trips))
+    v = trips[stop - 1]
+    origin, destination = v["from_building"], v["building"]
+    if origin == destination:
+        leg = f"Stayed at {NAMES[destination]}"
+    else:
+        leg = f"{NAMES[origin]} → {NAMES[destination]}"
+    summary = [html.Strong(f"Stop {stop} of {len(trips)} · {leg}"),
+               html.Div([f"{v['activity']} ", badge(v["result"]), f" · Depart {clock(v['dispatch_seconds'])}"
+                         f" · Arrive {clock(v['arrival_seconds'])} · Travel {format_time(round(v['travel_seconds']))}"])]
+    return route_figure(v), summary, stop == 1, stop == len(trips), False
+
+
+@app.callback(Output("summary-cards", "children"), Input("current-run", "data"), Input("policy", "value"))
+def show_summary(run, policy):
+    """Four headline numbers for the policy chosen in the Dispatch policy dropdown."""
+    if not run:
+        raise PreventUpdate
+    report = run["reports"][policy]
+    metrics, total = report["metrics"], report["scores"]["Total"]
+    cards = [
+        (metrics["visits"], "Robot visits"),
+        (metrics["waited"], "Waited for a robot"),
+        (display_duration(metrics["median_response"]), "Median response"),
+        (format_late_rate(total), "Late visits"),
+    ]
+    return [html.Div([html.Strong(value), html.Span(label)], className="card") for value, label in cards]
 
 
 @app.callback(Output("queue", "children"), Input("current-run", "data"), Input("policy", "value"))
@@ -365,10 +335,10 @@ def show_queue(run, policy):
     rows = []
     for i, event_id in enumerate(report["order"], 1):
         v = report["activities"][event_id]
-        rows.append([i, NAMES[v["building"]], v["recording"], v["activity"], v["result"], v["priority"],
+        rows.append([i, NAMES[v["building"]], v["activity"], badge(v["result"]), v["priority"],
                      v["carerobot_number"], clock(v["alert_seconds"]), clock(v["decision_seconds"]),
                      clock(v["arrival_seconds"]), format_time(round(v["response_seconds"]))])
-    return table(["#", "Building", "Recording", "Activity", "Result", "Priority", "Robot", "Alert", "Decision",
+    return table(["#", "Building", "Activity", "Result", "Priority", "Robot", "Alert", "Decision",
                   "Arrival", "Response"], rows) if rows else "No visits were required."
 
 
@@ -380,27 +350,27 @@ def show_building(run, policy, building):
     activities = run["reports"][policy]["activities"].values()
     records = sorted((item for item in activities if item["building"] == building),
                      key=lambda item: item["start_seconds"])
-    details = [html.P(f"{len(records)} scheduled activities")]
-    columns = ["date", "time", "sensor", "message"]
+    # Show only the schedule and robot response. Recording files and sensor events stay hidden.
+    rows = []
     for record in records:
-        name = record["recording"]
-        rows = events.loc[events["source_file"] == name].sort_values("timestamp", kind="stable")
-        title = f"{clock(record['start_seconds'])} · {name} · {record['activity']} · {record['result']}"
-        content = [html.Summary(title)]
         if "carerobot_number" in record:
-            content.append(html.P(f"Robot {record['carerobot_number']} · alert {clock(record['alert_seconds'])}"
-                                  f" · arrival {clock(record['arrival_seconds'])}"))
-        content.extend([html.P(f"{len(rows)} sensor events"),
-                        table(columns, rows[columns].itertuples(index=False, name=None))])
-        details.append(html.Details(content))
-    return details
+            robot = f"Robot {record['carerobot_number']}"
+            alert = clock(record["alert_seconds"])
+            arrival = clock(record["arrival_seconds"])
+        else:
+            robot, alert, arrival = html.Span("No alert", className="muted"), "", ""
+        rows.append([clock(record["start_seconds"]), record["activity"], badge(record["result"]),
+                     robot, alert, arrival])
+    return [html.P(f"{len(records)} scheduled activities"),
+            table(["Start", "Activity", "Result", "Robot", "Alert", "Arrival"], rows)]
 
 
 @app.callback(Output("travel-time", "children"), Input("origin", "value"), Input("destination", "value"))
 def lookup(origin, destination):
     if origin is None or destination is None:
         return "Choose both locations."
-    return f"{format_time(travel_time(origin, destination))} (min:sec)"
+    route = " → ".join(NAMES[n] for n in road_path(origin, destination))
+    return f"{format_time(travel_time(origin, destination))} (min:sec) · Route: {route}"
 
 
 if __name__ == "__main__":

@@ -5,9 +5,9 @@
 import argparse
 
 TARGET_MINUTES = {
-    "Cooking Error": 25,
-    "Other Error": 35,
-    "Review": 45,
+    "Cooking Error": 20,
+    "Other Error": 30,
+    "Review": 40,
 }
 
 
