@@ -3,8 +3,8 @@
 # Description: This class tracks the carerobot's current location and calculates response times.
 
 
-from distance import carerobot_house, travel_time
-
+from distance import carerobot_house
+from route_map import travel_time
 
 class Carerobot:
 # The carerobot starts at home and is ready at the start of the simulation
@@ -34,7 +34,7 @@ class Carerobot:
         arrival_seconds = dispatch_seconds + travel_seconds
 
 # The carerobot spends 3 minutes to check if everything is ok so he can be ready to move to next house.
-        check_seconds = 180
+        check_seconds = 120
         self.setCurrentBuilding(building)
         self.setAvailableSeconds(arrival_seconds + check_seconds)
 
