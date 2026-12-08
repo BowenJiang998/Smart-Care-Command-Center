@@ -41,3 +41,13 @@ Building locations are fictional. The circular layout, travel distances, walking
 - Build a shared alert queue and compare one-caregiver and three-caregiver scenarios.
 - Implement and compare dispatch policies, then report response delays and the chosen failure threshold.
 
+## AREAS
+
+Daily activities:	Each building gets a participant; 3–10 activities are sampled from that participant’s five recordings. All five aren’t guaranteed to occur.
+Queue:           	Waiting alerts are selected when a robot becomes available.
+Policies:       	First come, urgency first, closest first, and earliest deadline.
+Fleet	:           Multiple robots track their locations and availability. You can change robot count for comparison.
+Demand:          	Compresses activity start times to create higher demand; doesn’t add more activities.
+Results:        	Policy comparison includes median/longest response, total travel, and late-arrival rates.
+Frontend:       	Static trip-by-trip route maps and tables; no moving characters yet.
+
