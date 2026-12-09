@@ -1,16 +1,14 @@
 # Author: Bowen Jiang and Emmanuel Nwachukwu
 # Date: 11/18/2026 
-# Description: This program replays one sensor recording and simulates a carerobot responding to a test alert.
+# Description: This program replays full dispatch of sensor recording and simulates carerobot(s) responding to a test alert.
 
 from collections import defaultdict
 import math
 from statistics import median
 
-from Dataloader import load_events
 from detector import detect_recording
 from distance import NAMES
 from carerobot_class import Carerobot
-from datetime import date
 from policy import POLICY_KEYS
 from responseScoring import score_report
 
@@ -132,82 +130,3 @@ def dispatch_day(schedule, carerobot_count, policy):
         "travel_seconds": sum(visit["travel_seconds"] for visit in visits),
     }
     return {"activities": activities, "order": order, "scores": scores, "metrics": metrics}
-
-
-def read_day():
-    while True:
-        user_input = input("Enter a simulation date (YYYY-MM-DD): ").strip()
-
-        try:
-            return date.fromisoformat(user_input)
-        except ValueError:
-            print("Enter a valid date, such as 2026-12-05.")
-
-
-def main():
-    from neighborhood_simulation_class import Simulation
-    from route_map import show_robot_route
-
-# Load the recordings once so repeating a day does not reload every CSV.
-    simulation = Simulation(load_events())
-    selected_day = read_day()
-
-    while True:
-        try:
-            robot_count = int(input("Enter the number of robots: "))
-            if robot_count >= 1:
-                break
-        except ValueError:
-            pass
-        print("Enter a whole number of 1 or more.")
-
-# Remember how many times each date has been run during this session.
-    day_runs = {}
-
-    while True:
-        run_number = day_runs.get(selected_day, 0) + 1
-        day_runs[selected_day] = run_number
-        seed = f"{selected_day.isoformat()}-run-{run_number}"
-
-        report = simulation.run(
-            seed=seed,
-            robot_count=robot_count,
-            policy="urgency_first"
-        )
-
-        print(f"\nDate: {selected_day} | Run: {run_number}")
-        print(f"Total robot visits: {len(report['visit_order'])}")
-
-        while True:
-            choice = input(
-                "\n[M] View a robot map"
-                "\n[R] Repeat this day with a new scenario"
-                "\n[N] Choose a new day"
-                "\n[Q] Quit"
-                "\nEnter your choice: "
-            ).strip().upper()
-
-            if choice == "M":
-                try:
-                    robot_number = int(input(f"Choose a robot (1-{robot_count}): "))
-                    show_robot_route(report, robot_number)
-                except ValueError:
-                    print(f"Enter a whole number from 1 to {robot_count}.")
-
-            elif choice == "R":
-# Keep the date. The next run gets a new run number and seed.
-                break
-
-            elif choice == "N":
-                selected_day = read_day()
-                break
-
-            elif choice == "Q":
-                return
-
-            else:
-                print("Enter M, R, N, or Q.")
-
-
-if __name__ == "__main__":
-    main()
