@@ -7,24 +7,45 @@ from distance import carerobot_house
 from route_map import travel_time
 
 class Carerobot:
+    """
+    One care robot in the simulated fleet.
+    Each robot remembers which location it is at and the time of day
+    """
 # The carerobot starts at home and is ready at the start of the simulation
     def __init__(self):
+        """Create a robot that starts at the base and is available from second 0."""
         self.__current_building = carerobot_house
         self.__available_seconds = 0
 
     def getCurrentBuilding(self):
+        """Return the location number """
         return self.__current_building
 
     def setCurrentBuilding(self, building):
+        """Move the robot to a location number"""
         self.__current_building = building
 
     def getAvailableSeconds(self):
+        """Return the time of day"""
         return self.__available_seconds
 
     def setAvailableSeconds(self, seconds):
+        """Set the time of day"""
         self.__available_seconds = seconds
 
     def respond_to_alert(self, building, alert_seconds, delay_seconds=30):
+        """
+        Send the robot to an alert
+
+        Args:
+            building: Location number of the building that raised the alert
+            alert_seconds: Time of day, when the alert was raised
+            delay_seconds: Preparation time before the robot leaves
+
+        Returns:
+            A dictionary with the alert, dispatch and arrival.
+            The travel time, and the response time
+        """
 # Preparation starts once the alert happened and the carerobot is free
         start_seconds = max(alert_seconds, self.getAvailableSeconds())
         dispatch_seconds = start_seconds + delay_seconds
