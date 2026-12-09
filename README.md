@@ -67,6 +67,15 @@ python3 -m pytest test.py
 
 The tests check demand compression, dispatch policy choices, tie-breaking, the late-arrival thresholds and the failure-rate calculation.
 
+## Detector and dispatch behavior
+
+- Cooking uses the final AD1-A reading: below 2.92 is Normal, 2.92–2.98 is Review, and above 2.98 is Error.
+- Eating uses whether an I06 event appears in the recording.
+- Cleaning uses the count of AD1-B and AD1-C water readings: 0 is Error, 1–4 is Review, and 5 or more is Normal.
+- Phone and handwashing return Unknown because the recordings do not support a reliable error rule.
+
+The current code assigns priority by activity: Cooking P1, Eating P2, and Cleaning P3. The proposed status order—Error, then Review, then Unknown, then Normal—is **not implemented yet**. Unknown currently stays visible and does not dispatch a caregiver.
+
 ## Project files
 
 | File | Purpose |
