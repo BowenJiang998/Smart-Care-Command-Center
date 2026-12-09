@@ -84,4 +84,4 @@ The tests check demand compression, dispatch policy choices, tie-breaking, the l
 | `route_map.py`, `distance.py` | Road network (networkx), locations and travel times |
 | `test.py` | pytest tests |
 
-The GUI files (`app.py`, `playback.py`, `gui_style.py` and `frontend_adapter.py`) were built with AI assistance, which the course allows for the GUI only.
+The GUI files (`app.py`, `playback.py`, `gui_style.py` and `frontend_adapter.py`) were built with AI assistance.
