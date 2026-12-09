@@ -1,3 +1,9 @@
+# Author: Bowen Jiang and Emmanuel Nwachukwu
+# Date: 12/9/2026
+# Description: GUI styling (AI-assisted, GUI only). The page's CSS is kept in Python so the app
+# runs without a separate assets folder.
+
+PAGE_CSS = """
 *{box-sizing:border-box} :root{color-scheme:light}
 body{margin:0;background:#f0f4f6;color:#19394a;font:15px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif}
 main{max-width:1550px;margin:auto;padding:28px}
@@ -30,3 +36,20 @@ input[type=range]{width:100%;margin-top:12px;accent-color:#147d80}
 @media(max-width:1050px){.stage{grid-template-columns:1fr}.queue-panel{position:static}.queue{max-height:350px}.metrics{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:600px){main{padding:12px}header{padding:24px;display:block}.header-tag{display:inline-block;margin-top:16px}section,aside{padding:15px}.field,.field.small{min-width:100%;max-width:none}.playback{min-width:100%}.metrics{gap:8px}.metric{padding:13px}#time-readout{margin-left:0}.scene-empty{min-height:300px}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+/* Additions for the Python playback map and the extra sections. */
+.scene{border-radius:24px;overflow:hidden;background:#e9f2eb}
+.scene .js-plotly-plot .cursor-crosshair,.scene .nsewdrag{cursor:pointer!important}
+.playback .seek{margin-top:12px;--Dash-Fill-Interactive-Strong:#147d80;--Dash-Fill-Primary-Active:#147d80;--Dash-Fill-Primary-Hover:#0f6668}
+.speed-field{min-width:110px}
+.playback-buttons .speed-field .dash-dropdown,.playback-buttons .speed-field{width:120px}
+.badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:bold}
+.Error{background:#fde3df;color:#a42a1c}.Review{background:#fdf0d5;color:#8a5a00}
+.Normal{background:#e0f3e6;color:#1d6b38}.Unknown{background:#eceff2;color:#56636f}
+.after{margin-top:14px}
+#visit-table .table-scroll{max-height:440px}#visit-table th{position:sticky;top:0;z-index:1}
+"""
+
+
+def page_template(index_string):
+    """Insert the page CSS into Dash's default HTML page."""
+    return index_string.replace("</head>", "<style>" + PAGE_CSS + "</style></head>")
