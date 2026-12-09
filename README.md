@@ -74,7 +74,7 @@ The tests check demand compression, dispatch policy choices, tie-breaking, the l
 - Cleaning uses the count of AD1-B and AD1-C water readings: 0 is Error, 1–4 is Review, and 5 or more is Normal.
 - Phone and handwashing return Unknown because the recordings do not support a reliable error rule.
 
-The current code assigns priority by activity: Cooking P1, Eating P2, and Cleaning P3. The proposed status order—Error, then Review, then Unknown, then Normal—is **not implemented yet**. Unknown currently stays visible and does not dispatch a caregiver.
+The current code assigns priority by activity: Cooking P1, Eating P2, and Cleaning P3. The proposed status order—Error, then Review, then Unknown, then Normal. Unknown currently stays visible and does not dispatch a caregiver.
 
 ## Project files
 
